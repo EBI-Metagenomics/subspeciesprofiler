@@ -6,7 +6,8 @@ larger method-1 cluster, then the first name); fraction_2_in_1 counts genomes in
 of at least 2 genomes, and singletons are counted apart; a split keeps fraction_2_in_1 at 1 and a
 merge keeps fraction_1_in_2 at 1; pair agreement and the adjusted Rand index; genomes in one table
 only are left out and reported; FASTA extensions do not stop names from matching; the genome
-placement labels (agreed / not_agreed / singleton); a full run writes all 6 outputs.
+placement labels (agreed / not_agreed / singleton); a full run writes all 6 outputs;
+--species-dir compares every PopPUNK fit with every SynTracker clustering in one table.
 
 Needs numpy, pandas and matplotlib (the poppunk image); skipped without matplotlib.
 Run with:  python3 -m pytest tests/bin/test_compare_clusterings.py
@@ -161,3 +162,55 @@ def test_no_shared_genomes_is_an_error(tmp_path):
     write(tmp_path / "two.csv", [("h1", "a"), ("h2", "a")])
     proc = run(tmp_path)
     assert proc.returncode != 0 and "fewer than 2 genomes are in both tables" in proc.stderr
+
+
+def make_species_dir(root, syntracker=True):
+    """Write a species results folder: 2 PopPUNK fits and (optionally) 2 SynTracker clusterings."""
+    species = root / "sp"
+    genomes = [f"g{i}" for i in range(20)]
+    fits = {"dbscan_D3_mcp0.001": [(f"{g}.fna", "1" if i < 10 else "2") for i, g in enumerate(genomes)],
+            "bgmm_K2": [(f"{g}.fna", "1") for g in genomes]}
+    for model, rows in fits.items():
+        fit_dir = species / "poppunk" / "fitmodel" / model / "sp_fitmodel"
+        fit_dir.mkdir(parents=True)
+        write(fit_dir / "sp_fitmodel_clusters.csv", rows)
+        write(fit_dir / "sp_fitmodel_unword_clusters.csv", [("x", "y"), ("z", "w")])
+    if syntracker:
+        clusters = species / "syntracker" / "clusters"
+        clusters.mkdir(parents=True)
+        write(clusters / "sp_syntracker_leiden_apss0.700_r1.0_clusters.csv",
+              [(g, "a" if i < 10 else "b") for i, g in enumerate(genomes)])
+        write(clusters / "sp_syntracker_leiden_apss0.800_r0.5_clusters.csv",
+              [(g, str(i % 4)) for i, g in enumerate(genomes)])
+    return species
+
+
+def run_species(species, outdir):
+    return subprocess.run([sys.executable, str(SCRIPT), "--species-dir", str(species),
+                           "--outdir", str(outdir), "--prefix", "sp"], capture_output=True, text=True)
+
+
+def test_species_dir_compares_every_poppunk_fit_with_every_syntracker_clustering(tmp_path):
+    proc = run_species(make_species_dir(tmp_path), tmp_path / "out")
+    assert proc.returncode == 0, proc.stderr
+    table = pd.read_csv(tmp_path / "out" / "sp_poppunk_vs_syntracker.tsv", sep="\t")
+    assert list(table.columns) == cc.ALL_METHODS_COLUMNS
+    assert len(table) == 4
+    assert set(table["poppunk_method"]) == {"dbscan_D3_mcp0.001", "bgmm_K2"}
+    assert set(table["syntracker_method"]) == {"syntracker_leiden_apss0.700_r1.0",
+                                               "syntracker_leiden_apss0.800_r0.5"}
+    same = table[(table["poppunk_method"] == "dbscan_D3_mcp0.001")
+                 & (table["syntracker_method"] == "syntracker_leiden_apss0.700_r1.0")].iloc[0]
+    assert same[cc.ALL_METHODS_COLUMNS[2:]].tolist() == [1.0, 1.0, 1.0, 1.0]
+
+
+def test_species_dir_without_syntracker_is_an_error(tmp_path):
+    proc = run_species(make_species_dir(tmp_path, syntracker=False), tmp_path / "out")
+    assert proc.returncode != 0 and "no SynTracker clustering table" in proc.stderr
+
+
+def test_species_dir_with_clusters1_is_an_error(tmp_path):
+    species = make_species_dir(tmp_path)
+    proc = subprocess.run([sys.executable, str(SCRIPT), "--species-dir", str(species),
+                           "--clusters1", "x.csv"], capture_output=True, text=True)
+    assert proc.returncode != 0 and "not both" in proc.stderr

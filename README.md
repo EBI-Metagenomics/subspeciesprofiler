@@ -257,6 +257,16 @@ python bin/compare_clusterings.py \
 
 Only the genomes in both tables are compared. The script names the genomes that are in only one table, for example the low-coverage genomes that SynTracker leaves out. `--min-size` (default 3) sets the smallest cluster that the plot draws on its own block.
 
+To compare every PopPUNK fit with every SynTracker clustering of one species, give the species results folder instead of two tables:
+
+```bash
+python bin/compare_clusterings.py \
+    --species-dir results/bacteroides_fragilis \
+    --outdir comparison --prefix b_fragilis
+```
+
+The script reads `poppunk/fitmodel/<model>/*/*_clusters.csv` (method 1) and `syntracker/clusters/*_syntracker_*_clusters.csv` (method 2). It writes one table, `<prefix>_poppunk_vs_syntracker.tsv`, with the columns `poppunk_method`, `syntracker_method`, `fraction_2_in_1`, `fraction_1_in_2`, `pair_agreement_2_in_1` and `ARI`. This mode draws no Sankey plots. Use the two-table mode to draw the plot of one pair.
+
 | File                             | Content                                                                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<prefix>_sankey.{png,pdf}`      | Method-1 clusters on the left, method-2 clusters on the right, joined by bands of genomes. Small clusters and singletons are merged into grey blocks. |

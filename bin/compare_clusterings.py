@@ -34,6 +34,15 @@ OUTPUTS (written to --outdir, prefixed with --prefix)
   <prefix>_genome_placement.tsv       genome, cluster_1, cluster_2, agreement
                                       (agreed / not_agreed / singleton)
 
+ALL METHODS OF ONE SPECIES (--species-dir)
+------------------------------------------
+With ``--species-dir <outdir>/<species>`` the script compares every PopPUNK fit
+(``poppunk/fitmodel/<model>/*/*_clusters.csv``, method 1) with every SynTracker clustering
+(``syntracker/clusters/*_syntracker_*_clusters.csv``, method 2). It writes one table and no plots:
+
+  <prefix>_poppunk_vs_syntracker.tsv  poppunk_method, syntracker_method, fraction_2_in_1,
+                                      fraction_1_in_2, pair_agreement_2_in_1, ARI
+
 DEPENDENCIES
 ------------
 python3, numpy, pandas, matplotlib (all in the pipeline's PopPUNK image)
@@ -50,6 +59,10 @@ EXAMPLES
   # two PopPUNK fits
   compare_clusterings.py --clusters1 dbscan_clusters.csv --clusters2 refine_clusters.csv \
       --label1 dbscan --label2 refine --outdir comparison
+
+  # every PopPUNK fit vs every SynTracker clustering of one species
+  compare_clusterings.py --species-dir results/bacteroides_fragilis --outdir comparison \
+      --prefix b_fragilis
 """
 
 import argparse
@@ -71,6 +84,8 @@ from evaluate_poppunk_fastani import normalise_genome_id  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+ALL_METHODS_COLUMNS = ["poppunk_method", "syntracker_method", "fraction_2_in_1", "fraction_1_in_2",
+                       "pair_agreement_2_in_1", "ARI"]
 SINGLETONS = "singletons"
 SMALL = "small clusters"
 GREY = "#bdbdbd"
@@ -307,13 +322,74 @@ def plot_sankey(clusters1: pd.Series, clusters2: pd.Series, labels: tuple[str, s
     plt.close(fig)
 
 
+def find_clusterings(species_dir: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+    """Find the PopPUNK and SynTracker clustering tables of one species results folder.
+
+    :param species_dir: The species folder of the pipeline output (holds poppunk/ and syntracker/).
+    :return: ``{method: path}`` for the PopPUNK fits and for the SynTracker clusterings. A PopPUNK
+        method is its model folder name; a SynTracker method is ``syntracker_<model>``.
+    :raises SystemExit: If no PopPUNK or no SynTracker table is found.
+    """
+    poppunk = {path.parent.parent.name: path
+               for path in (species_dir / "poppunk" / "fitmodel").glob("*/*/*_clusters.csv")
+               if not path.name.endswith("_unword_clusters.csv")}
+    syntracker = {}
+    for path in (species_dir / "syntracker" / "clusters").glob("*_syntracker_*_clusters.csv"):
+        model = path.name.removesuffix("_clusters.csv").rsplit("_syntracker_", 1)[1]
+        syntracker[f"syntracker_{model}"] = path
+    for name, found, where in (("PopPUNK", poppunk, "poppunk/fitmodel"),
+                               ("SynTracker", syntracker, "syntracker/clusters")):
+        if not found:
+            sys.exit(f"ERROR: no {name} clustering table under '{species_dir / where}'.")
+    return poppunk, syntracker
+
+
+def compare_all(poppunk: dict[str, Path], syntracker: dict[str, Path]) -> pd.DataFrame:
+    """Compare every PopPUNK clustering (method 1) with every SynTracker clustering (method 2).
+
+    :param poppunk: ``{method: path}`` of the PopPUNK tables.
+    :param syntracker: ``{method: path}`` of the SynTracker tables.
+    :return: One row per pair, with the columns of ``ALL_METHODS_COLUMNS``. A pair with fewer
+        than 2 shared genomes is left out with a warning.
+    """
+    tables1 = {method: read_clusters(path) for method, path in poppunk.items()}
+    tables2 = {method: read_clusters(path) for method, path in syntracker.items()}
+    rows = []
+    for method1 in sorted(tables1):
+        for method2 in sorted(tables2):
+            all1, all2 = tables1[method1], tables2[method2]
+            shared = sorted(set(all1.index) & set(all2.index))
+            if len(shared) < 2:
+                logger.warning("%s vs %s: fewer than 2 shared genomes, left out.", method1, method2)
+                continue
+            _, measures, _ = agreement(all1.loc[shared], all2.loc[shared])
+            rows.append({"poppunk_method": method1, "syntracker_method": method2,
+                         **{key: measures[key] for key in ALL_METHODS_COLUMNS[2:]}})
+    return pd.DataFrame(rows, columns=ALL_METHODS_COLUMNS)
+
+
+def compare_species(args: argparse.Namespace) -> None:
+    """Compare all the methods of one species and write ``<prefix>_poppunk_vs_syntracker.tsv``."""
+    poppunk, syntracker = find_clusterings(args.species_dir)
+    table = compare_all(poppunk, syntracker)
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    path = args.outdir / f"{args.prefix}_poppunk_vs_syntracker.tsv"
+    table.to_csv(path, sep="\t", index=False, float_format="%.4f")
+    logger.info("%d PopPUNK fits x %d SynTracker clusterings: %d pairs written to %s",
+                len(poppunk), len(syntracker), len(table), path)
+
+
 def main() -> None:
-    """Compare two clustering tables and write the plot and the tables."""
+    """Compare two clustering tables, or all the methods of one species, and write the outputs."""
     parser = argparse.ArgumentParser(
-        description="Compare two Taxon,Cluster tables: Sankey plot and agreement measures.",
+        description="Compare two Taxon,Cluster tables (Sankey plot and agreement measures), or every "
+                    "PopPUNK fit with every SynTracker clustering of one species (--species-dir).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("--clusters1", required=True, type=Path, help="Method-1 clustering (genome, cluster).")
-    parser.add_argument("--clusters2", required=True, type=Path, help="Method-2 clustering (genome, cluster).")
+    parser.add_argument("--clusters1", type=Path, help="Method-1 clustering (genome, cluster).")
+    parser.add_argument("--clusters2", type=Path, help="Method-2 clustering (genome, cluster).")
+    parser.add_argument("--species-dir", type=Path,
+                        help="Species results folder (holds poppunk/ and syntracker/). Compares every "
+                             "PopPUNK fit with every SynTracker clustering; replaces --clusters1/2.")
     parser.add_argument("--label1", default="method 1", help="Name of method 1 in the plot and the summary.")
     parser.add_argument("--label2", default="method 2", help="Name of method 2 in the plot and the summary.")
     parser.add_argument("--min-size", type=int, default=3,
@@ -323,6 +399,18 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
+    if args.species_dir:
+        if args.clusters1 or args.clusters2:
+            parser.error("give --species-dir or --clusters1/--clusters2, not both.")
+        compare_species(args)
+    elif args.clusters1 and args.clusters2:
+        compare_two(args)
+    else:
+        parser.error("give --clusters1 and --clusters2, or --species-dir.")
+
+
+def compare_two(args: argparse.Namespace) -> None:
+    """Compare two clustering tables and write the plot and the tables."""
     all1, all2 = read_clusters(args.clusters1), read_clusters(args.clusters2)
     shared = sorted(set(all1.index) & set(all2.index))
     only1 = sorted(set(all1.index) - set(all2.index))
