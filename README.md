@@ -127,7 +127,7 @@ no subspecies structure), see the
 
 ## After the pipeline: ordination and gene enrichment
 
-`bin/ordination_enrichment.py` compares the gene content of the clusters of one fit. You run it yourself after the pipeline; the pipeline does not run it. It makes a PCoA ordination of the Panaroo gene presence/absence matrix (Jaccard distance), pairwise ANOSIM tests between clusters, a Fisher gene-enrichment table and iTOL annotation files for the ANI tree. With a metadata table, it also colours the ordination and the tree by categories such as disease status.
+`bin/ordination_enrichment.py` compares the gene content of the clusters of one fit. You run it yourself after the pipeline; the pipeline does not run it. It makes a PCoA ordination of the Panaroo gene presence/absence matrix (Jaccard distance), pairwise ANOSIM tests between clusters, pairwise PERMDISP tests of the spread of the same clusters, a Fisher gene-enrichment table and iTOL annotation files for the ANI tree. With a metadata table, it also colours the ordination and the tree by categories such as disease status.
 
 ### Run it in the pipeline's container
 
@@ -180,15 +180,16 @@ A genome that is not in the table, or an empty cell, gets the category `NA`. `NA
 
 ### Outputs
 
-| File                                     | Content                                                                                                         |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `<prefix>_ordination.{png,pdf}`          | PCoA coloured by cluster, with a 90% ellipse per cluster. Singletons are hollow.                                |
-| `<prefix>_ordination_coords.csv`         | The PCoA coordinates, cluster and metadata of each genome.                                                      |
-| `<prefix>_anosim.csv`                    | Pairwise ANOSIM between clusters of at least 3 genomes: R statistic, p-value and Benjamini-Hochberg FDR.        |
-| `<prefix>_enrichment.csv`                | Fisher's exact test per gene: odds ratio, p-value, FDR and direction, or a note that the test was not possible. |
-| `<prefix>_itol_colors.txt`               | iTOL file that colours each genome of the tree in its cluster colour.                                           |
-| `<prefix>_ordination_<column>.{png,pdf}` | With `--metadata`: one PCoA per metadata column, coloured by category, with the cluster ellipses in grey.       |
-| `<prefix>_itol_<column>.txt`             | With `--metadata`: one iTOL file per metadata column, drawn as an outer ring of coloured categories.            |
+| File                                     | Content                                                                                                                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<prefix>_ordination.{png,pdf}`          | PCoA coloured by cluster, with a 90% ellipse per cluster. Singletons are hollow.                                                                                             |
+| `<prefix>_ordination_coords.csv`         | The PCoA coordinates, cluster and metadata of each genome.                                                                                                                   |
+| `<prefix>_anosim.csv`                    | Pairwise ANOSIM between clusters of at least 3 genomes: R statistic, p-value and Benjamini-Hochberg FDR.                                                                     |
+| `<prefix>_permdisp.csv`                  | Pairwise PERMDISP (betadisper) for the same cluster pairs, in the same order as the ANOSIM table: mean distance to the cluster centroid of each cluster, F, p-value and FDR. |
+| `<prefix>_enrichment.csv`                | Fisher's exact test per gene: odds ratio, p-value, FDR and direction, or a note that the test was not possible.                                                              |
+| `<prefix>_itol_colors.txt`               | iTOL file that colours each genome of the tree in its cluster colour.                                                                                                        |
+| `<prefix>_ordination_<column>.{png,pdf}` | With `--metadata`: one PCoA per metadata column, coloured by category, with the cluster ellipses in grey.                                                                    |
+| `<prefix>_itol_<column>.txt`             | With `--metadata`: one iTOL file per metadata column, drawn as an outer ring of coloured categories.                                                                         |
 
 To see the annotations on the tree, upload `<species>_ani_nj_tree.nwk` to [iTOL](https://itol.embl.de/). Then drag `<prefix>_itol_colors.txt` and each `<prefix>_itol_<column>.txt` file onto the tree. iTOL adds the rings from the inside out, in the order that you add the files.
 

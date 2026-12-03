@@ -14,6 +14,14 @@ this script produces:
      is drawn with a 90% confidence ellipse.
   2) A pairwise ANOSIM table (Analysis of Similarities) between groups,
      with the R statistic, permutation p-value and BH-adjusted FDR.
+     With it, a pairwise PERMDISP table (betadisper) for the same pairs, in the
+     same order: a significant ANOSIM R can come from a difference in spread
+     (dispersion) instead of in location, and PERMDISP tests the spread. Each
+     genome's distance to its cluster centroid (vegan type = "centroid", from the
+     full distance matrix) is compared between the two clusters with an ANOVA F;
+     the p-value permutes the residuals, like vegan's permutest.betadisper.
+     Read the two together: ANOSIM significant and PERMDISP not = the clusters
+     differ in location; both significant = part of R may be a spread difference.
   3) A gene-enrichment table based on Fisher's exact tests, with odds ratio,
      p-value, BH-adjusted FDR and direction (enriched / depleted). See the
      enrichment logic below.
@@ -75,6 +83,7 @@ OUTPUTS (written to --outdir, prefixed with --prefix)
   <prefix>_ordination.png / .pdf   ordination plot with 90% ellipses
   <prefix>_ordination_coords.csv   per-genome PCoA coordinates + cluster (+ metadata)
   <prefix>_anosim.csv              pairwise ANOSIM table
+  <prefix>_permdisp.csv            pairwise PERMDISP table (same pairs and order as ANOSIM)
   <prefix>_enrichment.csv          gene enrichment table (or a note if skipped)
   <prefix>_itol_colors.txt         iTOL TREE_COLORS file (coloured range per genome)
   With --metadata, per metadata column <col>:
@@ -211,6 +220,50 @@ def anosim(dist_square, labels, n_perm=999, rng=None):
             count += 1
     p = (count + 1) / (n_perm + 1)
     return r_obs, p
+
+
+def distances_to_centroid(dist_square):
+    """Distance of each genome to the centroid of its group, from the distances only.
+
+    This is the PCoA-space distance of betadisper (vegan, type = "centroid"):
+    z_i^2 = mean_j d_ij^2 - mean_jk d_jk^2 / 2, over the genomes of the group. For a
+    non-Euclidean distance z_i^2 can be negative; like vegan, its absolute value is used.
+
+    :param dist_square: Square distance matrix of the genomes of one group.
+    :return: The distance of each genome to the group centroid.
+    """
+    sq = np.asarray(dist_square, dtype=float) ** 2
+    return np.sqrt(np.abs(sq.mean(axis=1) - sq.mean() / 2))
+
+
+def anova_f(values, labels):
+    """One-way ANOVA F statistic of `values` grouped by `labels`."""
+    groups = [values[labels == g] for g in np.unique(labels)]
+    k, n = len(groups), len(values)
+    between = sum(len(v) * (v.mean() - values.mean()) ** 2 for v in groups) / (k - 1)
+    within = sum(((v - v.mean()) ** 2).sum() for v in groups) / (n - k)
+    return between / within if within > 0 else float("inf") if between > 0 else float("nan")
+
+
+def permdisp(z, labels, n_perm=999, rng=None):
+    """PERMDISP test of equal dispersion: ANOVA F on the distances to the group centroids.
+
+    The p-value permutes the residuals (distance minus its group mean) between the
+    groups and computes F on them, like vegan's permutest.betadisper.
+
+    :param z: Distance of each genome to its group centroid.
+    :param labels: Group of each genome.
+    :return: (F, p_value).
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+    labels = np.asarray(labels)
+    residuals = z - np.array([z[labels == g].mean() for g in labels])
+    f_obs = anova_f(z, labels)
+    if np.isnan(f_obs):  # every distance the same: no dispersion difference to test
+        return f_obs, 1.0
+    count = sum(anova_f(rng.permutation(residuals), labels) >= f_obs for _ in range(n_perm))
+    return f_obs, (count + 1) / (n_perm + 1)
 
 
 def itol_node_id(name):
@@ -543,7 +596,7 @@ def main():
     ap.add_argument("--anosim-min-size", type=int, default=3,
                     help="Minimum group size to include in pairwise ANOSIM.")
     ap.add_argument("--anosim-perm", type=int, default=999,
-                    help="Number of ANOSIM permutations.")
+                    help="Number of ANOSIM and PERMDISP permutations.")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--anno-no-header", action="store_true")
     ap.add_argument("--gene-families", default=None,
@@ -752,6 +805,32 @@ def main():
                      f">= {args.anosim_min_size} genomes.\n")
         n_anosim = 0
 
+    # ---- Pairwise PERMDISP (dispersion), same pairs and order as ANOSIM ---- #
+    # A significant ANOSIM R can come from a difference in spread instead of in
+    # location; PERMDISP tests the spread. Run after ANOSIM, so the ANOSIM
+    # p-values stay the same for a given --seed.
+    permdisp_path = os.path.join(args.outdir, f"{args.prefix}_permdisp.csv")
+    z_of = {c: distances_to_centroid(dist[np.ix_(group_idx[c], group_idx[c])])
+            for c in anosim_groups}
+    if anosim_rows:
+        disp_rows = []
+        for g1, g2 in zip(an["Group1"], an["Group2"]):
+            z = np.concatenate([z_of[g1], z_of[g2]])
+            labels = np.array([g1] * len(z_of[g1]) + [g2] * len(z_of[g2]))
+            f, p = permdisp(z, labels, n_perm=args.anosim_perm, rng=rng)
+            disp_rows.append({"Group1": g1, "Group2": g2,
+                              "n1": len(z_of[g1]), "n2": len(z_of[g2]),
+                              "mean_dist_centroid1": round(z_of[g1].mean(), 4),
+                              "mean_dist_centroid2": round(z_of[g2].mean(), 4),
+                              "F": round(f, 4), "p_value": p})
+        disp = pd.DataFrame(disp_rows)
+        disp["FDR"] = bh_fdr(disp["p_value"].values)
+        disp.to_csv(permdisp_path, index=False)
+    else:
+        with open(permdisp_path, "w") as fh:
+            fh.write(f"# Pairwise PERMDISP skipped: fewer than 2 groups with "
+                     f">= {args.anosim_min_size} genomes.\n")
+
     # ---- Enrichment ------------------------------------------------------- #
     enrich_path = os.path.join(args.outdir, f"{args.prefix}_enrichment.csv")
     enr = None
@@ -810,6 +889,7 @@ def main():
     print(f"Coordinates table      : {coords_path}")
     print(f"ANOSIM groups (>= {args.anosim_min_size:>2}) : {anosim_groups}")
     print(f"Pairwise ANOSIM table  : {anosim_path} ({n_anosim} pair[s])")
+    print(f"Pairwise PERMDISP table: {permdisp_path} ({n_anosim} pair[s])")
     print(f"iTOL colour file       : {itol_path} ({n_itol} genome[s] coloured"
           + (f", {len(itol_unmatched)} not in the tree)" if args.tree
              else ", names not checked: no --tree)"))

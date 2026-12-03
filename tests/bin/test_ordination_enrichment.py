@@ -9,6 +9,8 @@ an error; Newick leaf parsing skips internal labels, branch lengths and comments
 With --metadata: one plot and one iTOL DATASET_COLORSTRIP file per column, with every genome,
 missing values as grey 'NA', the same node IDs and tree check as the cluster file, and a
 duplicated metadata genome as an error.
+PERMDISP: distances to the centroid equal the Euclidean ones, the F matches scipy, a spread
+difference is found, and the table has the ANOSIM pairs, labels and order.
 
 Needs numpy, pandas, scipy and matplotlib (the poppunk image); skipped without scipy.
 Run with:  python3 -m pytest tests/bin/test_ordination_enrichment.py
@@ -23,6 +25,10 @@ import pytest
 
 pytest.importorskip("scipy")
 pytest.importorskip("matplotlib")
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from scipy.spatial.distance import pdist, squareform  # noqa: E402
+from scipy.stats import f_oneway  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "bin" / "ordination_enrichment.py"
@@ -260,3 +266,52 @@ def test_node_id_collision_is_an_error(tmp_path):
     proc = run(tmp_path)
     assert proc.returncode == 1
     assert "collide on the same iTOL node ID" in proc.stderr
+
+
+# ---- PERMDISP ------------------------------------------------------------- #
+def test_distances_to_centroid_equal_euclidean_distances_to_the_mean():
+    rng = np.random.default_rng(1)
+    points = rng.normal(size=(7, 3))
+    dist = squareform(pdist(points))
+    expected = np.linalg.norm(points - points.mean(axis=0), axis=1)
+    assert np.allclose(oe.distances_to_centroid(dist), expected)
+
+
+def test_anova_f_matches_scipy():
+    rng = np.random.default_rng(2)
+    values = rng.normal(size=12)
+    labels = np.array(["a"] * 5 + ["b"] * 7)
+    assert oe.anova_f(values, labels) == pytest.approx(f_oneway(values[:5], values[5:]).statistic)
+
+
+def test_permdisp_finds_a_spread_difference_only_when_there_is_one():
+    rng = np.random.default_rng(3)
+    labels = np.array(["tight"] * 20 + ["wide"] * 20)
+    different = np.concatenate([rng.uniform(0.0, 0.1, 20), rng.uniform(0.5, 1.0, 20)])
+    same = rng.uniform(0.0, 1.0, 40)
+    assert oe.permdisp(different, labels, n_perm=199, rng=rng)[1] < 0.01
+    assert oe.permdisp(same, labels, n_perm=199, rng=rng)[1] > 0.05
+    f, p = oe.permdisp(np.zeros(40), labels, n_perm=9, rng=rng)
+    assert np.isnan(f) and p == 1.0
+
+
+def test_permdisp_table_has_the_anosim_pairs_in_the_same_order(tmp_path):
+    clusters = {f"a{i}": "1" for i in range(4)} | {f"b{i}": "2" for i in range(4)} | \
+               {f"c{i}": "10" for i in range(3)} | {"solo": "3"}
+    write_inputs(tmp_path, clusters)
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    anosim = pd.read_csv(tmp_path / "sp_anosim.csv", dtype={"Group1": str, "Group2": str})
+    disp = pd.read_csv(tmp_path / "sp_permdisp.csv", dtype={"Group1": str, "Group2": str})
+    assert list(disp.columns) == ["Group1", "Group2", "n1", "n2", "mean_dist_centroid1",
+                                  "mean_dist_centroid2", "F", "p_value", "FDR"]
+    assert len(disp) == 3
+    assert disp[["Group1", "Group2", "n1", "n2"]].equals(anosim[["Group1", "Group2", "n1", "n2"]])
+    assert "3" not in set(disp["Group1"]) | set(disp["Group2"])
+
+
+def test_permdisp_is_skipped_with_fewer_than_two_groups(tmp_path):
+    write_inputs(tmp_path, {f"a{i}": "1" for i in range(4)} | {"x": "2", "y": "3"})
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "sp_permdisp.csv").read_text().startswith("# Pairwise PERMDISP skipped")
